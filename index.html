@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>FamilyVerse</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&family=Manrope:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f8f4e9;--card:#fffdf7;--ink:#10231c;--accent:#0d4a39;--gold:#c9a862}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#07120e;--card:#10231c;--ink:#f4eedd;--accent:#176b52}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,sans-serif}
+header{background:linear-gradient(135deg,#07120e,#0d4a39);color:#f8f4e9;padding:28px 18px;border-bottom:3px solid var(--gold)}
+h1,h2{font-family:'Cormorant Garamond',serif;margin:0 0 8px}h1{font-size:2.5rem}
+main{max-width:1000px;margin:auto;padding:16px}
+input,select,button{font:inherit;padding:12px;border-radius:10px;border:1px solid var(--gold);background:var(--card);color:var(--ink);max-width:100%}
+button,.btn{background:var(--accent);color:#fff;cursor:pointer;font-weight:700}
+.btn{display:inline-block;padding:14px 20px;border-radius:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;align-items:center}
+.box{background:var(--card);padding:16px;border-radius:16px;margin:14px 0}
+.grid{columns:2;column-gap:10px}@media(min-width:700px){.grid{columns:4}}
+figure{break-inside:avoid;margin:0 0 10px;background:var(--card);padding:6px;border:1px solid var(--gold)}
+figure img{width:100%;display:block;cursor:pointer}
+dialog{background:#07120e;color:#fff;border:1px solid var(--gold);max-width:96vw}dialog img{max-width:100%;max-height:65vh}
+#qr canvas,#qr img{background:#fff;padding:10px;max-width:240px}
+#msg{position:fixed;bottom:12px;left:12px;right:12px;background:#c9a862;color:#07120e;padding:12px;border-radius:10px;display:none;z-index:9}
+</style></head><body>
+<header><h1>FamilyVerse</h1>Every Face Has a Memory.</header>
+<main id="app">Loading…</main><div id="msg" role="status"></div><dialog id="view"></dialog>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+// ===== PASTE YOUR TWO SUPABASE VALUES HERE =====
+const URL_ = 'https://lsazqtntugkrnydvtwzq.supabase.co';
+const KEY = 'sb_publishable_ZpsbXW1KNHP8afI2SpbTXg_lHtQ71zD'; // anon/publishable key only, NEVER service_role
+// ===============================================
+const $=i=>document.getElementById(i), val=i=>$(i).value.trim();
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const say=t=>{$('msg').textContent=t;$('msg').style.display='block';clearTimeout(say.t);say.t=setTimeout(()=>$('msg').style.display='none',5000)};
+const ok=r=>{if(r.error){say(r.error.message);throw r.error}return r.data};
+const code=new URLSearchParams(location.search).get('invite');
+let db,user,mine=[],me,albums=[],people={},photos=[],page=0,failed=[],stop=false;
+
+async function start(){
+  if(URL_.startsWith('YOUR'))return $('app').innerHTML='<div class="box"><h2>Setup needed</h2>Run setup.sql in Supabase, then paste your project URL and anon key near the bottom of index.html.</div>';
+  db=supabase.createClient(URL_,KEY);
+  db.auth.onAuthStateChange(async e=>{if(e==='PASSWORD_RECOVERY'){const p=prompt('New password (8+ characters)');if(p){ok(await db.auth.updateUser({password:p}));say('Password changed')}}});
+  user=(await db.auth.getSession()).data.session?.user;
+  const invited=code?ok(await db.rpc('peek_invite',{c:code})):null;
+  const welcome=code?`<div class="box"><h2>${invited?'Welcome to '+esc(invited):'This invitation is no longer valid'}</h2>${invited?'Sign in, then request access.':''}</div>`:'';
+  if(!user)return $('app').innerHTML=welcome+`<div class="box"><h2>Your Family. Your Memories. Forever.</h2>
+  <div class="row"><input id="em" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password (8+)"></div>
+  <div class="row"><button onclick="auth(0)">Log in</button><button onclick="auth(1)">Register</button><button onclick="auth(2)">Forgot password</button></div></div>`;
+  mine=ok(await db.from('members').select('*,families(name)').eq('user_id',user.id));
+  const list=mine.filter(m=>m.role!=='pending');
+  me=list.find(m=>m.family_id===me?.family_id)||list[0];
+  $('app').innerHTML=welcome+`<div class="row"><select onchange="me=mine.find(m=>m.family_id===this.value);show()">${list.map(m=>`<option value="${m.family_id}" ${m===me?'selected':''}>${esc(m.families.name)}</option>`).join('')}</select><button onclick="logout()">Log out</button></div>
+  ${mine.some(m=>m.role==='pending')?'<div class="box">Your access request is waiting for admin approval.</div>':''}
+  <div class="box"><div class="row"><input id="person" placeholder="Your name">${invited?'<button onclick="join()">Request access</button>':'<input id="fam" placeholder="New family name"><button onclick="create()">Create family</button>'}</div></div><div id="home"></div>`;
+  if(me)show();
+}
+async function auth(n){
+  const email=val('em'),password=$('pw').value,to=location.href;
+  if(n===2){ok(await db.auth.resetPasswordForEmail(email,{redirectTo:to}));return say('Reset email requested. Check your inbox.')}
+  const d=ok(n?await db.auth.signUp({email,password,options:{emailRedirectTo:to}}):await db.auth.signInWithPassword({email,password}));
+  d.session?start():say('Check your email to confirm your account.');
+}
+async function logout(){await db.auth.signOut();location.reload()}
+async function create(){ok(await db.rpc('create_family',{fname:val('fam'),person:val('person')}));start()}
+async function join(){ok(await db.rpc('join_family',{c:code,person:val('person')}));say('Request sent');start()}
+
+async function show(){
+  const f=me.family_id, admin=['owner','admin'].includes(me.role), add=me.role!=='guest';
+  albums=ok(await db.from('albums').select('*').eq('family_id',f).order('name'));
+  const all=ok(await db.from('members').select('*').eq('family_id',f));
+  people=Object.fromEntries(all.map(m=>[m.user_id,m.name]));
+  const total=ok2(await db.from('photos').select('id',{count:'exact',head:true}).eq('family_id',f));
+  const opts=albums.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('');
+  $('home').innerHTML=`<h2>${esc(me.families.name)}</h2><p>${total} photos, ${albums.length} albums, ${all.length} people</p>
+  ${add?`<div class="box"><h2>Add memories</h2><div class="row"><select id="al">${opts}</select><input id="cap" placeholder="Caption"><input id="dt" type="date" aria-label="Photo date"></div>
+  <div class="row"><label class="btn">Upload photos<input type="file" accept="image/*" multiple hidden onchange="upload([...this.files]);this.value=''"></label>
+  <label class="btn">Take photo<input type="file" accept="image/*" capture="environment" hidden onchange="upload([...this.files]);this.value=''"></label></div>
+  <div id="prog"></div><div class="row"><input id="newal" placeholder="New album name"><button onclick="newAlbum()">Create album</button></div></div>`:''}
+  <h2>Gallery and timeline</h2><div class="row"><input id="q" placeholder="Search caption"><input id="yr" type="number" placeholder="Year"><select id="fa"><option value="">All albums</option>${opts}</select><select id="who"><option value="">Everyone's uploads</option>${all.map(m=>`<option value="${m.user_id}">${esc(m.name)}</option>`).join('')}</select><button onclick="load(true)">Search</button></div>
+  <div id="gal"></div><button id="more" onclick="load()">Load more</button>
+  <div class="box"><h2>AI Photo Finder</h2>Face matching is not set up, so no selfies are collected. Search by caption, year, album or uploader instead.</div>
+  <div class="box"><h2>Family members</h2>${all.map(m=>`<div class="row">${esc(m.name)} (${m.role}) ${admin&&m.role!=='owner'&&(me.role==='owner'||m.role!=='admin')?`<select onchange="role('${m.user_id}',this.value)"><option value="">Change…</option><option value="member">Approve as member</option><option value="guest">Guest (view only)</option>${me.role==='owner'?'<option value="admin">Admin</option>':''}<option value="remove">Remove</option></select>`:''}</div>`).join('')}</div>
+  ${admin?'<div class="box"><h2>QR invitation</h2><p>Links last 7 days. New people need your approval.</p><div class="row"><button onclick="invite()">New QR code</button><button onclick="revoke()">Revoke all links</button></div><div id="qr"></div><div id="qrx"></div></div>':''}`;
+  load(true);
+}
+const ok2=r=>{ok(r);return r.count};
+async function load(reset){
+  if(reset){page=0;photos=[];$('gal').innerHTML=''}
+  let q=db.from('photos').select('*').eq('family_id',me.family_id).order('taken_on',{ascending:false}).order('id').range(page*24,page*24+23);
+  if(val('q'))q=q.ilike('caption','%'+val('q')+'%');
+  if(val('yr'))q=q.gte('taken_on',val('yr')+'-01-01').lte('taken_on',val('yr')+'-12-31');
+  if(val('fa'))q=q.eq('album_id',val('fa'));
+  if(val('who'))q=q.eq('uploader',val('who'));
+  const rows=ok(await q);page++;$('more').hidden=rows.length<24;
+  if(!rows.length){if(!photos.length)$('gal').innerHTML='<p>No photos here yet. Upload one or change your search.</p>';return}
+  const urls=ok(await db.storage.from('photos').createSignedUrls(rows.map(r=>r.path),3600));
+  let year=photos.at(-1)?.taken_on.slice(0,4);
+  rows.forEach((r,i)=>{r.url=urls[i].signedUrl;const y=r.taken_on.slice(0,4);
+    if(y!==year||!photos.length){year=y;$('gal').insertAdjacentHTML('beforeend',`<h2>${y}</h2><div class="grid"></div>`)}
+    const n=photos.push(r)-1;
+    $('gal').lastElementChild.insertAdjacentHTML('beforeend',`<figure><img loading="lazy" src="${esc(r.url)}" alt="${esc(r.caption||'Family photo')}" onclick="openPhoto(${n})"><small>${esc(r.caption)}</small></figure>`)});
+}
+function openPhoto(n){
+  const p=photos[n],al=albums.find(a=>a.id===p.album_id),can=['owner','admin'].includes(me.role)||(p.uploader===user.id&&me.role!=='guest');
+  $('view').innerHTML=`<img src="${esc(p.url)}" alt=""><p>${esc(p.caption)}<br>${p.taken_on}, ${esc(al?.name)}, by ${esc(people[p.uploader]||'former member')}</p><div class="row">
+  ${n?`<button onclick="openPhoto(${n-1})">Previous</button>`:''}${photos[n+1]?`<button onclick="openPhoto(${n+1})">Next</button>`:''}<button onclick="download(${n})">Download</button>${can?`<button onclick="del(${n})">Delete</button>`:''}<button onclick="$('view').close()">Close</button></div>`;
+  if(!$('view').open)$('view').showModal();
+}
+async function download(n){
+  const p=photos[n],blob=ok(await db.storage.from('photos').download(p.path)),a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=p.path.split('/')[1];a.click();
+}
+async function del(n){
+  if(!confirm('Delete this photo permanently?'))return;
+  const p=photos[n];ok(await db.storage.from('photos').remove([p.path]));ok(await db.from('photos').delete().eq('id',p.id));
+  $('view').close();show();
+}
+async function shrink(file){
+  if(!/jpeg|png|webp/.test(file.type))return file;
+  try{const b=await createImageBitmap(file),s=Math.min(1,2400/Math.max(b.width,b.height)),c=document.createElement('canvas');
+    c.width=b.width*s;c.height=b.height*s;c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+    const out=await new Promise(r=>c.toBlob(r,'image/jpeg',.88));return out&&out.size<file.size?out:file}catch{return file}
+}
+async function upload(files){
+  const f=me.family_id,album_id=val('al'),caption=val('cap'),taken_on=val('dt')||undefined;
+  failed=[];stop=false;let done=0;
+  for(const [i,file] of files.entries()){
+    if(stop)break;
+    $('prog').innerHTML=`<p>Uploading ${i+1} of ${files.length}</p><progress value="${i}" max="${files.length}"></progress> <button onclick="stop=true">Cancel remaining</button>`;
+    try{
+      const body=await shrink(file),type=body.type||'image/heic',path=`${f}/${crypto.randomUUID()}.${type.split('/')[1].replace('jpeg','jpg')}`;
+      ok(await db.storage.from('photos').upload(path,body,{contentType:type}));
+      const r=await db.from('photos').insert({family_id:f,album_id,caption,taken_on,path});
+      if(r.error){await db.storage.from('photos').remove([path]);ok(r)}
+      done++;
+    }catch(e){failed.push(file);say(file.name+': '+e.message)}
+  }
+  await show();
+  say(`${done} of ${files.length} uploaded`);
+  if(failed.length)$('prog').innerHTML=`<button onclick="upload(failed)">Retry ${failed.length} failed</button>`;
+}
+async function newAlbum(){ok(await db.from('albums').insert({family_id:me.family_id,name:val('newal')}));show()}
+async function role(id,r){
+  if(!r||(r==='remove'&&!confirm('Remove this person?')))return;
+  const t=db.from('members');
+  ok(await (r==='remove'?t.delete():t.update({role:r})).eq('family_id',me.family_id).eq('user_id',id));show();
+}
+async function invite(){
+  const d=ok(await db.from('invites').insert({family_id:me.family_id}).select().single());
+  const link=location.origin+location.pathname+'?invite='+d.code;
+  $('qr').innerHTML='';new QRCode($('qr'),{text:link,width:240,height:240});
+  $('qrx').innerHTML=`<p style="word-break:break-all">${esc(link)}</p><div class="row"><button id="cp">Copy link</button><button id="sv">Download PNG</button></div>`;
+  $('cp').onclick=()=>navigator.clipboard.writeText(link).then(()=>say('Link copied'));
+  $('sv').onclick=()=>{const a=document.createElement('a');a.href=$('qr').querySelector('canvas').toDataURL();a.download='familyverse-qr.png';a.click()};
+}
+async function revoke(){
+  if(!confirm('Revoke every invitation link?'))return;
+  ok(await db.from('invites').update({revoked:true}).eq('family_id',me.family_id));$('qr').innerHTML=$('qrx').innerHTML='';say('Links revoked');
+}
+start().catch(e=>say(e.message));
+</script></body></html>
